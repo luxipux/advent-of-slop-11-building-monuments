@@ -1,29 +1,30 @@
-# My Advent of AI Slop entry
+# Monument to Ctrl+Z
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+A monument to the one who never asked "Are you sure?". Made for
+[Advent of AI Slop, day 11: Building monuments](https://advent-of-slop.quesma.com/day/11/).
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+**Play it:** https://luxipux.github.io/advent-of-slop-11-building-monuments/
 
-## Publishing
+## How to play
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+- **Click or hold** on the marble to carve. Drag next to it to look around.
+- Your chisel will slip. Press **Ctrl+Z** (**⌘Z** on a Mac) or the **Undo** button and the broken piece flies back.
+- **Hold** Ctrl+Z to rewind everything, back to the untouched block.
+- Clear all the rough stone to unveil the monument. Then try **Demolish monument**.
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+## Sources
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+- [Three.js](https://threejs.org/) for the 3D scene.
+- No external pictures or sounds: the marble veins are procedural (a shader) and all sounds are synthesised with
+  Web Audio.
 
-## More
+## How it was made
 
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
+- Model: Claude Sonnet 5.5.
+- Agent: Claude Code (Claude Agent SDK) running in OpenBot, from a written spec.
+- Tokens used: not reported by the harness.
 
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+## Running it
 
 ```sh
 pnpm install
