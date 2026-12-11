@@ -7,6 +7,8 @@ type MarbleOptions = {
   veinStrength: number;
   roughness: number;
   scar?: number;
+  /** Dark fracture lines with a bright lip: a chunk that has taken its first hit. */
+  cracked?: boolean;
   engraving?: { map: THREE.Texture; rect: THREE.Vector4; front: number };
 };
 
@@ -70,11 +72,24 @@ ${noise}`,
   }`
       : ''
   }
+  ${
+    o.cracked
+      ? `float kink = (n3(p*4.5) - 0.5)*0.24 + (n3(p*17.0) - 0.5)*0.07;
+  float la = dot(p, vec3(1.15, 1.75, 0.6)) + kink;
+  float lb = dot(p, vec3(-2.05, 0.85, 0.5)) - kink*1.3;
+  float da = abs(fract(la) - 0.5) / max(fwidth(la), 0.0005);
+  float db = abs(fract(lb) - 0.5) / max(fwidth(lb), 0.0005) * 1.6;
+  float px = min(da, db);
+  col *= 0.92;
+  col = mix(col, vec3(0.13, 0.09, 0.06), 1.0 - smoothstep(0.7, 1.9, px));
+  col += vec3(0.3, 0.23, 0.11) * (smoothstep(1.9, 2.6, px) - smoothstep(3.2, 4.4, px));`
+      : ''
+  }
   diffuseColor.rgb *= col;
 }`,
       );
   };
-  m.customProgramCacheKey = () => (o.engraving ? 'marble-engraved' : 'marble');
+  m.customProgramCacheKey = () => (o.engraving ? 'marble-engraved' : o.cracked ? 'marble-cracked' : 'marble');
   return m;
 }
 

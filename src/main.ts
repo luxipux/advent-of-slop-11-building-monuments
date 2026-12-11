@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as audio from './audio';
-import { box, clip, geometry, solidCenter, v, voronoi, type Solid, type V } from './geometry';
+import { box, clip, geometry, jitter, solidCenter, v, voronoi, type Solid, type V } from './geometry';
 import { engravingTexture, marble, plaque } from './materials';
 import './style.css';
 
@@ -139,6 +139,9 @@ type Body = {
   age: number;
   track: { t: number; p: V; q: THREE.Quaternion }[];
   flight?: { t: number; delay: number; length: number; done: () => void };
+  /** A thick chunk: the first strike only cracks it. */
+  tough: boolean;
+  cracked: boolean;
 };
 
 const bodies: Body[] = [];
@@ -157,7 +160,7 @@ function makeBody(kind: Kind, owner: string, solid: Solid, material: THREE.Mater
   const mesh = shadowed(new THREE.Mesh(geometry(solid, c, { rough, scar: kind === 'chunk' ? 0 : 0.035 }), material));
   mesh.position.copy(c);
   const radius = mesh.geometry.boundingSphere!.radius;
-  const b: Body = { kind, owner, mesh, material, glow, home: c, radius, state: 'home', vel: v(0, 0, 0), spin: v(0, 0, 0), age: 0, track: [] };
+  const b: Body = { kind, owner, mesh, material, glow, home: c, radius, state: 'home', vel: v(0, 0, 0), spin: v(0, 0, 0), age: 0, track: [], tough: false, cracked: false };
   bodies.push(b);
   return b;
 }
@@ -304,6 +307,19 @@ const chunks = voronoi(box(v(-BLOCK.x, BLOCK.y0, -BLOCK.z), v(BLOCK.x, BLOCK.y1,
   makeBody('chunk', i < FRONT_COUNT ? 'front' : 'back', cell!, i % 3 === 0 ? roughDark : rough, roughGlow, 0.032),
 );
 const frontChunks = chunks.filter((c) => c.owner === 'front');
+// The bigger half of the front takes two strikes.
+for (const c of [...frontChunks].sort((a, b) => b.radius - a.radius).slice(0, frontChunks.length / 2)) c.tough = true;
+
+const crackedRough = marble({ base: 0xc9c2b4, vein: 0x77706a, veinStrength: 0.75, roughness: 0.92, scar: 0xd9d2c4, cracked: true });
+/** The same stone, faintly lit: the chunk under the chisel. */
+function aimedOf(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+  const g = glowOf(m);
+  g.emissive.set(0xffdfae);
+  g.emissiveIntensity = 0.1;
+  return g;
+}
+const aimed = new Map<THREE.Material, THREE.Material>([rough, roughDark, crackedRough].map((m) => [m, aimedOf(m)]));
+const lookOf = (b: Body): THREE.Material => (b.cracked ? crackedRough : b.material);
 const backChunks = chunks.filter((c) => c.owner === 'back');
 /** A back chunk hides behind the monument, so it falls once the chunks in front of it are gone. */
 const covers = new Map<Body, Body[]>(
@@ -342,19 +358,133 @@ function points(n: number, size: number, color: number, opacity: number) {
   return { array, g, material };
 }
 
-const DUST = 700;
-const dust = points(DUST, 0.11, 0xe9e2d4, 0.6);
-const dustVel = Array.from({ length: DUST }, () => ({ v: v(0, 0, 0), life: 0 }));
-let dustNext = 0;
-function puff(at: V, count: number, force: number): void {
+/** Two sizes of dust: fine grit and soft clouds that hang in the air. */
+function dustCloud(count: number, size: number, opacity: number) {
+  const cloud = points(count, size, 0xe9e2d4, opacity);
+  const grains = Array.from({ length: count }, () => ({ v: v(0, 0, 0), life: 0 }));
+  return { ...cloud, grains, opacity, next: 0 };
+}
+const grit = dustCloud(1100, 0.065, 0.75);
+const haze = dustCloud(450, 0.24, 0.24);
+const dustClouds = [grit, haze];
+
+function puff(at: V, count: number, force: number, normal?: V): void {
   for (let i = 0; i < count; i++) {
-    const k = (dustNext = (dustNext + 1) % DUST);
-    dust.array.set([at.x + between(-0.12, 0.12), at.y + between(-0.12, 0.12), at.z + between(-0.1, 0.2)], k * 3);
-    const d = dustVel[k]!;
-    d.v.set(between(-1, 1), between(-0.4, 1.1), between(-0.3, 1.2)).multiplyScalar(force);
-    d.life = between(0.5, 1.4);
+    const cloud = i % 3 === 0 ? haze : grit;
+    const k = (cloud.next = (cloud.next + 1) % cloud.grains.length);
+    cloud.array.set([at.x + between(-0.07, 0.07), at.y + between(-0.07, 0.07), at.z + between(-0.04, 0.1)], k * 3);
+    const d = cloud.grains[k]!;
+    d.v.set(between(-1, 1), between(-0.5, 1), between(-0.4, 1)).multiplyScalar(force * (cloud === haze ? 0.6 : 1));
+    if (normal) d.v.addScaledVector(normal, between(0.3, 1.3) * force);
+    d.life = cloud === haze ? between(1.6, 3.4) : between(0.7, 2.2);
   }
 }
+
+// Tiny jagged chips that spray from the tip of the chisel.
+const SPLINTERS = 110;
+const chipShape = new THREE.TetrahedronGeometry(0.036);
+const chipPoints = chipShape.getAttribute('position');
+for (let i = 0; i < chipPoints.count; i++) {
+  const p = jitter(v(chipPoints.getX(i), chipPoints.getY(i), chipPoints.getZ(i)), 0.014);
+  chipPoints.setXYZ(i, p.x, p.y, p.z);
+}
+chipShape.computeVertexNormals();
+const splinterMesh = new THREE.InstancedMesh(chipShape, new THREE.MeshStandardMaterial({ color: 0xece5d8, roughness: 0.7, flatShading: true }), SPLINTERS);
+splinterMesh.frustumCulled = false;
+splinterMesh.castShadow = true;
+scene.add(splinterMesh);
+const splinters = Array.from({ length: SPLINTERS }, () => ({ p: v(0, -50, 0), v: v(0, 0, 0), r: new THREE.Euler(), spin: v(0, 0, 0), size: 1, life: 0 }));
+let splinterNext = 0;
+const placing = new THREE.Object3D();
+function place(i: number, size: number): void {
+  const s = splinters[i]!;
+  placing.position.copy(s.p);
+  placing.rotation.copy(s.r);
+  placing.scale.setScalar(size);
+  placing.updateMatrix();
+  splinterMesh.setMatrixAt(i, placing.matrix);
+  splinterMesh.instanceMatrix.needsUpdate = true;
+}
+for (let i = 0; i < SPLINTERS; i++) place(i, 0);
+
+function spray(at: V, normal: V): void {
+  const count = Math.round(between(8, 14));
+  for (let i = 0; i < count; i++) {
+    const s = splinters[(splinterNext = (splinterNext + 1) % SPLINTERS)]!;
+    s.p.copy(at).addScaledVector(normal, 0.04);
+    s.v.set(between(-0.55, 0.55), between(-0.4, 0.75), between(-0.55, 0.55)).add(normal).normalize().multiplyScalar(between(1.6, 4.2));
+    s.r.set(between(0, 6), between(0, 6), between(0, 6));
+    s.spin.set(between(-18, 18), between(-18, 18), between(-18, 18));
+    s.size = between(0.55, 1.5);
+    s.life = between(1, 1.3);
+  }
+}
+
+function moveSplinters(dt: number): void {
+  for (let i = 0; i < SPLINTERS; i++) {
+    const s = splinters[i]!;
+    if (s.life <= 0) continue;
+    s.life -= dt;
+    s.v.y -= 9.5 * dt;
+    s.p.addScaledVector(s.v, dt);
+    s.r.x += s.spin.x * dt;
+    s.r.y += s.spin.y * dt;
+    s.r.z += s.spin.z * dt;
+    const onPedestal = Math.abs(s.p.x) < 2.55 && Math.abs(s.p.z) < 1 && s.p.y > 1.07;
+    const ground = onPedestal ? 1.27 : 0.02;
+    if (s.p.y < ground && s.v.y < 0) {
+      s.p.y = ground;
+      s.v.y *= -0.38;
+      s.v.x *= 0.6;
+      s.v.z *= 0.6;
+      s.spin.multiplyScalar(0.5);
+    }
+    place(i, s.life > 0 ? s.size * Math.min(1, s.life / 0.35) : 0);
+  }
+}
+
+// A white-gold flash where steel meets stone.
+const sparks = Array.from({ length: 4 }, () => {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, color: 0xfff0c2, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false }));
+  s.visible = false;
+  scene.add(s);
+  return { s, life: 0, size: 0 };
+});
+let sparkNext = 0;
+function spark(at: V, normal: V, size: number): void {
+  const k = sparks[(sparkNext = (sparkNext + 1) % sparks.length)]!;
+  k.s.position.copy(at).addScaledVector(normal, 0.05);
+  k.life = 1;
+  k.size = size;
+}
+
+// The chisel: its tip is at the origin and the shaft runs along +Z.
+const chisel = new THREE.Group();
+const steelLook = new THREE.MeshStandardMaterial({ color: 0xe3e9f0, roughness: 0.28, metalness: 0.6, emissive: 0x3a414a });
+const brassLook = new THREE.MeshStandardMaterial({ color: 0xc49a55, roughness: 0.4, metalness: 0.6, emissive: 0x1f1608 });
+function chiselPart(g: THREE.BufferGeometry, material: THREE.Material, z: number, flatten = 1): void {
+  g.rotateX(Math.PI / 2);
+  const m = new THREE.Mesh(g, material);
+  m.position.z = z;
+  m.scale.y = flatten;
+  m.castShadow = true;
+  chisel.add(m);
+}
+chiselPart(new THREE.CylinderGeometry(0.03, 0.05, 0.13, 8), steelLook, 0.065, 0.28); // blade
+chiselPart(new THREE.CylinderGeometry(0.03, 0.03, 0.36, 6), steelLook, 0.31);
+chiselPart(new THREE.CylinderGeometry(0.044, 0.044, 0.05, 12), brassLook, 0.515);
+chiselPart(new THREE.CylinderGeometry(0.036, 0.04, 0.05, 12), steelLook, 0.565);
+chisel.scale.setScalar(1.65);
+chisel.visible = false;
+scene.add(chisel);
+
+const ring = new THREE.Mesh(
+  new THREE.RingGeometry(0.07, 0.088, 40),
+  new THREE.MeshBasicMaterial({ color: 0xffd98a, transparent: true, opacity: 0.7, depthTest: false, side: THREE.DoubleSide }),
+);
+ring.renderOrder = 5;
+ring.visible = false;
+scene.add(ring);
 
 const MOTES = 260;
 const motes = points(MOTES, 0.045, 0xffe9c4, 0.55);
@@ -384,6 +514,7 @@ let busy = false;
 let gallery = 0;
 let shake = 0;
 let unveilWait = 0;
+let hitstop = 0;
 
 const timers: { t: number; fn: () => void }[] = [];
 const later = (t: number, fn: () => void) => timers.push({ t, fn });
@@ -425,6 +556,7 @@ function drawPlaque(): void {
 function release(b: Body, push: V): void {
   b.state = 'falling';
   b.flight = undefined;
+  b.cracked = false;
   b.mesh.material = b.material;
   b.age = 0;
   b.vel.copy(push);
@@ -443,7 +575,42 @@ function flyBack(b: Body, delay: number, length: number, done: () => void = () =
   b.flight = { t: 0, delay, length, done };
 }
 
-function carve(targets: Body[]): void {
+type Impact = { point: V; normal: V };
+
+/** The struck chunk bursts away from the chisel: out of the face, off the point of impact and to the side. */
+function blast(b: Body, hit: Impact): V {
+  const side = Math.sign(b.home.x + between(-0.4, 0.4)) || 1;
+  const push = hit.normal.clone().multiplyScalar(between(1.4, 2.2));
+  push.addScaledVector(b.home.clone().sub(hit.point).normalize(), 1.1);
+  push.x += side * between(1.2, 2.4);
+  push.y += between(1.2, 2.3);
+  push.z = THREE.MathUtils.clamp(push.z + 0.8, 1.3, 3.2);
+  return push;
+}
+
+/** First strike on a thick chunk. Not an undo step: it only loosens the stone. */
+function crackChunk(b: Body, hit: Impact): void {
+  b.cracked = true;
+  b.mesh.position.copy(b.home).addScaledVector(hit.normal, 0.03).add(v(0, 0, 0.045));
+  b.mesh.rotation.set(between(-0.035, 0.035), between(-0.035, 0.035), between(-0.025, 0.025));
+  b.mesh.material = crackedRough;
+  spark(hit.point, hit.normal, 0.75);
+  audio.fracture();
+  shake = Math.max(shake, 0.03);
+}
+
+/** Cracks close again once everything has been rewound. */
+function heal(): void {
+  for (const c of chunks) {
+    if (!c.cracked || c.state !== 'home') continue;
+    c.cracked = false;
+    c.mesh.position.copy(c.home);
+    c.mesh.quaternion.identity();
+    c.mesh.material = c.material;
+  }
+}
+
+function carve(targets: Body[], hit?: Impact): void {
   const taken = new Set(targets.filter((b) => b.state === 'home'));
   if (!taken.size) return;
   const stays = (b: Body) => b.state === 'home' && !taken.has(b);
@@ -452,12 +619,15 @@ function carve(targets: Body[]): void {
   const left = chunks.filter(stays);
   if (left.length <= 4) for (const b of left) taken.add(b);
   for (const b of taken) {
-    release(b, away(b));
-    puff(b.mesh.position, 12, 0.9);
+    const struck = hit && b.owner === 'front' && targets.includes(b);
+    release(b, struck ? blast(b, hit) : away(b));
+    if (struck) b.spin.multiplyScalar(1.9);
+    puff(b.mesh.position, 6, 0.8);
   }
   history.push({ type: 'carve', bodies: [...taken] });
   audio.chip();
-  shake = Math.max(shake, 0.018);
+  shake = Math.max(shake, 0.042);
+  hitstop = 0.032;
 }
 
 function breakOff(shard: Body): void {
@@ -465,7 +635,8 @@ function breakOff(shard: Body): void {
   history.push({ type: 'break', bodies: [shard] });
   puff(shard.mesh.position, 40, 1.3);
   audio.crack();
-  shake = 0.09;
+  shake = 0.11;
+  hitstop = 0.035;
   if (!firstBreakShown) {
     firstBreakShown = true;
     cue(`Oops — press ${shortcut}`, 8);
@@ -488,22 +659,41 @@ function slip(point: V): void {
   breakOff(shard);
 }
 
+/** The face of the stone that was hit, pointing out towards the viewer. */
+function normalOf(hit: THREE.Intersection): V {
+  const n = hit.face ? hit.face.normal.clone().applyQuaternion(hit.object.quaternion) : v(0, 0, 1);
+  const toEye = camera.position.clone().sub(hit.point).normalize();
+  return n.dot(toEye) < 0 ? n.negate() : n;
+}
+
+/** Everything that happens at the tip of the chisel, whatever it hits. */
+function impact(hit: Impact): void {
+  tool.point.copy(hit.point);
+  tool.normal.copy(hit.normal);
+  tool.swing = 0;
+  tool.linger = 0.45;
+  spark(hit.point, hit.normal, 0.5);
+  spray(hit.point, hit.normal);
+  puff(hit.point, Math.round(between(30, 40)), 0.75, hit.normal);
+}
+
 function strike(hit: THREE.Intersection, dragging: boolean): void {
   if (demolished || busy) return;
+  const at: Impact = { point: hit.point.clone(), normal: normalOf(hit) };
   const chunk = chunks.find((c) => c.mesh === hit.object);
   if (chunk) {
-    carve([chunk]);
+    impact(at);
+    if (chunk.tough && !chunk.cracked) crackChunk(chunk, at);
+    else carve([chunk], at);
     strikes++;
     if (!slipped && !firstBreakShown && strikes >= 5) slip(hit.point);
   } else if (!dragging) {
     const owner = fragile.get(hit.object);
     if (!owner) return;
+    if (!unveiled) impact(at);
     const shard = unveiled ? undefined : nearestShard(hit.point, owner);
     if (shard) breakOff(shard);
-    else {
-      audio.chip();
-      puff(hit.point, 6, 0.5);
-    }
+    else audio.chip();
   }
   refresh();
 }
@@ -554,11 +744,13 @@ function undo(): void {
   }
   const [action] = index >= 0 ? history.splice(index, 1) : [];
   if (!action) {
+    heal();
     cue('Nothing to undo. The marble is untouched.', 2);
     return;
   }
   cue('', 0);
   revert(action, false);
+  if (!history.length) heal();
   refresh();
 }
 
@@ -568,6 +760,7 @@ function rewindStep(): void {
   const action = history.pop();
   if (!action) return;
   revert(action, true);
+  if (!history.length) heal();
   refresh();
 }
 
@@ -660,6 +853,55 @@ let parallaxX = 0;
 let parallaxY = 0;
 let drag: { id: number; mode: 'carve' | 'orbit'; x: number; y: number; clientX: number; clientY: number; clock: number } | null = null;
 
+/** Where the chisel is. `mouse` is the last mouse position over the stage. */
+const tool = { point: v(0, 0, 0), normal: v(0, 0, 1), swing: 1, linger: 0 };
+let mouse: { x: number; y: number } | null = null;
+let aimedChunk: Body | undefined;
+
+function aim(body: Body | undefined): void {
+  if (aimedChunk && aimedChunk !== body && aimedChunk.state === 'home') aimedChunk.mesh.material = lookOf(aimedChunk);
+  aimedChunk = body;
+  if (body) body.mesh.material = aimed.get(lookOf(body))!;
+}
+
+const forward = v(0, 0, 1);
+const lean = v(0.62, 0.42, 0.2);
+const facing = new THREE.Quaternion();
+
+function moveTool(dt: number): void {
+  const usable = !unveiled && !demolished && !busy && !held && drag?.mode !== 'orbit';
+  const at = drag?.mode === 'carve' ? { x: drag.clientX, y: drag.clientY } : mouse;
+  const hit = usable && at ? cast(at.x, at.y) : undefined;
+  const swinging = tool.swing < 0.12;
+  tool.swing += dt;
+  if (hit && !swinging) {
+    tool.point.copy(hit.point);
+    tool.normal.copy(normalOf(hit));
+  }
+  if (!hit) tool.linger -= dt;
+  const shown = usable && (!!hit || tool.linger > 0);
+  aim(hit ? chunks.find((c) => c.mesh === hit.object) : undefined);
+  ring.visible = !!hit && !swinging;
+  if (ring.visible) {
+    ring.position.copy(tool.point).addScaledVector(tool.normal, 0.012);
+    ring.lookAt(ring.position.clone().add(tool.normal));
+  }
+  const appearing = !chisel.visible;
+  chisel.visible = shown;
+  if (!shown) return;
+  // Mostly along the normal, leaning aside so the shaft can be seen.
+  const axis = tool.normal.clone().add(lean).normalize();
+  facing.setFromUnitVectors(forward, axis);
+  if (appearing) chisel.quaternion.copy(facing);
+  else chisel.quaternion.slerp(facing, Math.min(1, dt * 18));
+  // Snap into the stone in 28 ms, bounce back by 120 ms.
+  const HOVER = 0.11;
+  const s = tool.swing;
+  const k = (s - 0.028) / 0.092;
+  const gap = s < 0.028 ? HOVER * (1.6 - (s / 0.028) * 1.6) : s < 0.12 ? HOVER * k + Math.sin(k * Math.PI) * 0.11 : HOVER;
+  chisel.position.copy(tool.point).addScaledVector(axis, gap);
+}
+
 function cast(clientX: number, clientY: number): THREE.Intersection | undefined {
   const r = canvas.getBoundingClientRect();
   pointer.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
@@ -674,11 +916,13 @@ canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const hit = cast(e.clientX, e.clientY);
   const mode = hit && !unveiled ? 'carve' : 'orbit';
-  drag = { id: e.pointerId, mode, x: e.clientX, y: e.clientY, clientX: e.clientX, clientY: e.clientY, clock: 0.32 };
+  drag = { id: e.pointerId, mode, x: e.clientX, y: e.clientY, clientX: e.clientX, clientY: e.clientY, clock: 0.16 };
+  mouse = e.pointerType === 'mouse' ? { x: e.clientX, y: e.clientY } : null;
   if (mode === 'carve') strike(hit!, false);
 });
 canvas.addEventListener('pointermove', (e) => {
   if (e.pointerType === 'mouse') {
+    mouse = { x: e.clientX, y: e.clientY };
     parallaxX = (e.clientX / innerWidth - 0.5) * 2;
     parallaxY = (e.clientY / innerHeight - 0.5) * 2;
     if (!drag) canvas.style.cursor = cast(e.clientX, e.clientY) && !unveiled ? 'crosshair' : 'grab';
@@ -693,6 +937,7 @@ canvas.addEventListener('pointermove', (e) => {
   drag.clientX = e.clientX;
   drag.clientY = e.clientY;
 });
+canvas.addEventListener('pointerleave', () => (mouse = null));
 for (const type of ['pointerup', 'pointercancel'] as const)
   canvas.addEventListener(type, (e) => {
     if (drag?.id === e.pointerId) drag = null;
@@ -757,6 +1002,7 @@ function fall(b: Body, dt: number): void {
   const overZ = 1.1 + r - Math.abs(p.z);
   if (overX > 0 && overZ > 0 && p.y - r < TOP) {
     if (p.y > TOP - 0.08) {
+      if (b.vel.y < -1) audio.clatter(-b.vel.y);
       p.y = TOP + r;
       b.vel.y = Math.abs(b.vel.y) * 0.3;
       b.vel.z += (p.z >= 0 ? 1 : -1) * 9 * dt;
@@ -770,6 +1016,7 @@ function fall(b: Body, dt: number): void {
   }
   if (p.y < r) {
     p.y = r;
+    if (b.vel.y < 0) audio.clatter(-b.vel.y);
     b.vel.y = Math.abs(b.vel.y) * 0.28;
     b.vel.x *= 0.68;
     b.vel.z *= 0.68;
@@ -817,6 +1064,18 @@ let time = 0;
 let fit = 12;
 
 function update(dt: number): void {
+  moveTool(dt);
+  for (const k of sparks) {
+    k.life -= dt * 8;
+    k.s.visible = k.life > 0;
+    k.s.material.opacity = Math.max(0, k.life);
+    k.s.scale.setScalar(k.size * (1.35 - Math.max(0, k.life) * 0.55));
+  }
+  // A few frozen milliseconds after a heavy blow.
+  if (hitstop > 0) {
+    hitstop -= dt;
+    return;
+  }
   time += dt;
   for (let i = timers.length - 1; i >= 0; i--) {
     const t = timers[i]!;
@@ -831,7 +1090,7 @@ function update(dt: number): void {
   }
 
   if (drag?.mode === 'carve' && (drag.clock -= dt) <= 0) {
-    drag.clock = 0.14;
+    drag.clock = 0.16;
     const hit = cast(drag.clientX, drag.clientY);
     if (hit && !unveiled) strike(hit, true);
   }
@@ -847,17 +1106,20 @@ function update(dt: number): void {
   } else unveilWait = 0;
   if (cueTimer > 0 && (cueTimer -= dt) <= 0) ui.cue.classList.remove('on');
 
-  for (let i = 0; i < DUST; i++) {
-    const d = dustVel[i]!;
-    if (d.life <= 0) continue;
-    d.life -= dt;
-    d.v.multiplyScalar(1 - 2.2 * dt);
-    d.v.y -= 0.7 * dt;
-    dust.array[i * 3]! += d.v.x * dt;
-    dust.array[i * 3 + 1] = d.life <= 0 ? -50 : Math.max(0.03, dust.array[i * 3 + 1]! + d.v.y * dt);
-    dust.array[i * 3 + 2]! += d.v.z * dt;
+  for (const cloud of dustClouds) {
+    for (const [i, d] of cloud.grains.entries()) {
+      if (d.life <= 0) continue;
+      d.life -= dt;
+      // Quick burst, then a slow drift down.
+      d.v.multiplyScalar(Math.max(0, 1 - 3 * dt));
+      d.v.y -= 0.22 * dt;
+      cloud.array[i * 3]! += d.v.x * dt;
+      cloud.array[i * 3 + 1] = d.life <= 0 ? -50 : Math.max(0.03, cloud.array[i * 3 + 1]! + d.v.y * dt);
+      cloud.array[i * 3 + 2]! += d.v.z * dt;
+    }
+    cloud.g.attributes.position!.needsUpdate = true;
   }
-  dust.g.attributes.position!.needsUpdate = true;
+  moveSplinters(dt);
   for (let i = 0; i < MOTES; i++) {
     motes.array[i * 3]! += Math.sin(time * 0.3 + i) * 0.04 * dt;
     motes.array[i * 3 + 1]! -= (0.05 + (i % 5) * 0.012) * dt;
@@ -883,7 +1145,7 @@ function update(dt: number): void {
   spot.intensity = gallery * 75;
   (scene.background as THREE.Color).lerpColors(dayBg, nightBg, gallery);
   scene.fog!.color.copy(scene.background as THREE.Color);
-  dust.material.opacity = 0.6 - gallery * 0.35;
+  for (const cloud of dustClouds) cloud.material.opacity = cloud.opacity * (1 - gallery * 0.4);
 
   shake *= Math.exp(-6 * dt);
   const a = yaw + parallaxX * 0.07 + (unveiled && !drag ? Math.sin(time * 0.25) * 0.09 : 0);
@@ -928,7 +1190,7 @@ if (import.meta.env.DEV) {
         for (let t = 0; t < seconds; t += 1 / 60) update(1 / 60);
         renderer.render(scene, camera);
       },
-      state: () => ({ saves, strikes, unveiled, demolished, busy, broken: broken(), history: history.length, chunksLeft: chunks.filter((c) => !gone(c)).length }),
+      state: () => ({ saves, strikes, unveiled, demolished, busy, broken: broken(), history: history.length, chunksLeft: chunks.filter((c) => !gone(c)).length, cracked: chunks.filter((c) => c.cracked).length }),
       /** Screen position of a chunk that can be clicked right now. */
       target() {
         const r = canvas.getBoundingClientRect();

@@ -61,11 +61,55 @@ function tone(delay: number, length: number, peak: number, from: number, to = fr
   o.stop(at + length + 0.05);
 }
 
+/** Wooden mallet on the end of the chisel: a short low body. */
+function mallet(pitch: number, peak: number): void {
+  tone(0, 0.075, peak, 230 * pitch, 80 * pitch, 'triangle');
+  tone(0, 0.05, peak * 0.6, 150 * pitch, 70 * pitch);
+  noise(0, 0.045, peak * 0.9, 'lowpass', 900 * pitch, 220, 0.001);
+}
+
+/** The steel itself: very short and bright. */
+function steel(pitch: number, peak: number): void {
+  noise(0, 0.035, peak, 'bandpass', 3600 * pitch, 3300 * pitch, 0.001, 14);
+  tone(0, 0.03, peak * 0.12, rand(2800, 4400));
+}
+
+function ticks(count: number, peak: number): void {
+  for (let i = 0; i < count; i++) {
+    const f = rand(4200, 7600);
+    noise(0.02 + i * rand(0.018, 0.03) + rand(0, 0.01), 0.016, peak * rand(0.6, 1), 'bandpass', f, f * 0.85, 0.001, 6);
+  }
+}
+
+/** A chunk comes free: mallet, steel, a dry crack and a few chips. */
 export function chip(): void {
-  const pitch = rand(0.85, 1.2);
-  noise(0, 0.09, 0.5, 'bandpass', 3200 * pitch, 1500 * pitch, 0.002, 1.2);
-  tone(0, 0.13, 0.12, 2100 * pitch, 2000 * pitch);
-  tone(0, 0.07, 0.07, 3350 * pitch);
+  const pitch = rand(0.86, 1.18);
+  mallet(pitch, 0.55);
+  steel(pitch, 0.75);
+  noise(0.004, 0.075, 0.6, 'bandpass', 2100 * pitch, 900 * pitch, 0.001, 0.9);
+  ticks(Math.random() < 0.5 ? 2 : 3, 0.42);
+}
+
+/** The first hit on a thick chunk: deeper and tighter, nothing falls yet. */
+export function fracture(): void {
+  const pitch = rand(0.68, 0.84);
+  mallet(pitch, 0.7);
+  steel(pitch * 1.05, 0.5);
+  noise(0.006, 0.045, 0.75, 'bandpass', 1500 * pitch, 700 * pitch, 0.001, 2.5);
+  noise(0.032, 0.025, 0.35, 'highpass', 2600, 2200, 0.001);
+  ticks(1, 0.22);
+}
+
+let lastClatter = 0;
+/** A falling piece hits stone or floor. Throttled so a collapse does not turn into mush. */
+export function clatter(speed: number): void {
+  if (!ctx || speed < 0.9 || ctx.currentTime - lastClatter < 0.055) return;
+  lastClatter = ctx.currentTime;
+  const loud = Math.min(1, speed / 5);
+  const pitch = rand(0.75, 1.3);
+  noise(0, 0.06, 0.34 * loud, 'bandpass', 950 * pitch, 420 * pitch, 0.001, 2.2);
+  tone(0, 0.07, 0.2 * loud, 135 * pitch, 65 * pitch, 'triangle');
+  if (loud > 0.45) noise(rand(0.025, 0.05), 0.025, 0.14 * loud, 'bandpass', 2400 * pitch, 1900, 0.001, 5);
 }
 
 export function crack(): void {

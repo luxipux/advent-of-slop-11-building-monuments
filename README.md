@@ -7,7 +7,8 @@ A monument to the one who never asked "Are you sure?". Made for
 
 ## How to play
 
-- **Click or hold** on the marble to carve. Drag next to it to look around.
+- **Click or hold** on the marble to carve. Thick chunks crack first and need a second blow. Drag next to the stone
+  to look around.
 - Your chisel will slip. Press **Ctrl+Z** (**⌘Z** on a Mac) or the **Undo** button and the broken piece flies back.
 - **Hold** Ctrl+Z to rewind everything, back to the untouched block.
 - Clear all the rough stone to unveil the monument. Then try **Demolish monument**.
