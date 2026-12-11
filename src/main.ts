@@ -139,8 +139,7 @@ type Body = {
   age: number;
   track: { t: number; p: V; q: THREE.Quaternion }[];
   flight?: { t: number; delay: number; length: number; done: () => void };
-  /** A thick chunk: the first strike only cracks it. */
-  tough: boolean;
+  /** Loosened by a blow next to it: it gives way to the next one nearby. */
   cracked: boolean;
 };
 
@@ -160,7 +159,7 @@ function makeBody(kind: Kind, owner: string, solid: Solid, material: THREE.Mater
   const mesh = shadowed(new THREE.Mesh(geometry(solid, c, { rough, scar: kind === 'chunk' ? 0 : 0.035 }), material));
   mesh.position.copy(c);
   const radius = mesh.geometry.boundingSphere!.radius;
-  const b: Body = { kind, owner, mesh, material, glow, home: c, radius, state: 'home', vel: v(0, 0, 0), spin: v(0, 0, 0), age: 0, track: [], tough: false, cracked: false };
+  const b: Body = { kind, owner, mesh, material, glow, home: c, radius, state: 'home', vel: v(0, 0, 0), spin: v(0, 0, 0), age: 0, track: [], cracked: false };
   bodies.push(b);
   return b;
 }
@@ -300,22 +299,20 @@ function layer(cols: number, rows: number, z: number): void {
         ),
       );
 }
-const FRONT_COUNT = 54;
-layer(9, 6, 0.37);
+// Small stones in front, so the hole has the shape of where you hit.
+const FRONT_COUNT = 128;
+layer(16, 8, 0.37);
 layer(6, 3, -0.37);
 const chunks = voronoi(box(v(-BLOCK.x, BLOCK.y0, -BLOCK.z), v(BLOCK.x, BLOCK.y1, BLOCK.z)), seeds).map((cell, i) =>
   makeBody('chunk', i < FRONT_COUNT ? 'front' : 'back', cell!, i % 3 === 0 ? roughDark : rough, roughGlow, 0.032),
 );
 const frontChunks = chunks.filter((c) => c.owner === 'front');
-// The bigger half of the front takes two strikes.
-for (const c of [...frontChunks].sort((a, b) => b.radius - a.radius).slice(0, frontChunks.length / 2)) c.tough = true;
-
 const crackedRough = marble({ base: 0xc9c2b4, vein: 0x77706a, veinStrength: 0.75, roughness: 0.92, scar: 0xd9d2c4, cracked: true });
 /** The same stone, faintly lit: the chunk under the chisel. */
 function aimedOf(m: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
   const g = glowOf(m);
   g.emissive.set(0xffdfae);
-  g.emissiveIntensity = 0.1;
+  g.emissiveIntensity = 0.28;
   return g;
 }
 const aimed = new Map<THREE.Material, THREE.Material>([rough, roughDark, crackedRough].map((m) => [m, aimedOf(m)]));
@@ -325,7 +322,7 @@ const backChunks = chunks.filter((c) => c.owner === 'back');
 const covers = new Map<Body, Body[]>(
   backChunks.map((back) => {
     const near = [...frontChunks].sort((a, b) => flat(a.home, back.home) - flat(b.home, back.home));
-    return [back, near.slice(0, 4)];
+    return [back, near.slice(0, 8)];
   }),
 );
 function flat(a: V, b: V): number {
@@ -502,7 +499,7 @@ function glint(at: V, size: number): void {
 
 // ───────────────────────── Game state ─────────────────────────
 
-type Action = { type: 'carve' | 'break' | 'demolish'; bodies: Body[] };
+type Action = { type: 'carve' | 'break' | 'demolish'; bodies: Body[]; loosened?: Body[] };
 const history: Action[] = [];
 let saves = 0;
 let strikes = 0;
@@ -577,54 +574,73 @@ function flyBack(b: Body, delay: number, length: number, done: () => void = () =
 
 type Impact = { point: V; normal: V };
 
-/** The struck chunk bursts away from the chisel: out of the face, off the point of impact and to the side. */
+/** The struck stones burst away from the tip of the chisel. */
 function blast(b: Body, hit: Impact): V {
+  const out = b.home.clone().sub(hit.point).setZ(0).normalize();
   const side = Math.sign(b.home.x + between(-0.4, 0.4)) || 1;
-  const push = hit.normal.clone().multiplyScalar(between(1.4, 2.2));
-  push.addScaledVector(b.home.clone().sub(hit.point).normalize(), 1.1);
-  push.x += side * between(1.2, 2.4);
-  push.y += between(1.2, 2.3);
+  const push = hit.normal.clone().multiplyScalar(between(1.3, 2));
+  push.addScaledVector(out, between(1.2, 2));
+  push.x += side * between(0.4, 1.2);
+  push.y += between(0.8, 1.8);
   push.z = THREE.MathUtils.clamp(push.z + 0.8, 1.3, 3.2);
   return push;
 }
 
-/** First strike on a thick chunk. Not an undo step: it only loosens the stone. */
-function crackChunk(b: Body, hit: Impact): void {
+/** A stone next to the blow cracks and shifts, but holds for now. */
+function loosen(b: Body, hit: Impact): void {
   b.cracked = true;
-  b.mesh.position.copy(b.home).addScaledVector(hit.normal, 0.03).add(v(0, 0, 0.045));
-  b.mesh.rotation.set(between(-0.035, 0.035), between(-0.035, 0.035), between(-0.025, 0.025));
+  b.mesh.position.copy(b.home).addScaledVector(hit.normal, 0.02).add(v(0, 0, 0.03));
+  b.mesh.rotation.set(between(-0.045, 0.045), between(-0.045, 0.045), between(-0.03, 0.03));
   b.mesh.material = crackedRough;
-  spark(hit.point, hit.normal, 0.75);
-  audio.fracture();
-  shake = Math.max(shake, 0.03);
+}
+
+function mend(b: Body): void {
+  if (!b.cracked || b.state !== 'home') return;
+  b.cracked = false;
+  b.mesh.position.copy(b.home);
+  b.mesh.quaternion.identity();
+  b.mesh.material = b.material;
 }
 
 /** Cracks close again once everything has been rewound. */
 function heal(): void {
-  for (const c of chunks) {
-    if (!c.cracked || c.state !== 'home') continue;
-    c.cracked = false;
-    c.mesh.position.copy(c.home);
-    c.mesh.quaternion.identity();
-    c.mesh.material = c.material;
-  }
+  for (const c of chunks) mend(c);
 }
 
-function carve(targets: Body[], hit?: Impact): void {
+/** How far a blow reaches: stones this close to the tip fly off, a wider ring cracks. */
+const BITE = 0.31;
+const SHOCK = 0.48;
+
+/** Which stones a blow at `point` takes off and which it only cracks. */
+function reach(point: V, struck: Body): { off: Body[]; cracks: Body[] } {
+  const off = [struck];
+  const cracks: Body[] = [];
+  for (const c of frontChunks) {
+    if (c === struck || c.state !== 'home') continue;
+    const d = flat(c.home, point);
+    if (d < BITE || (c.cracked && d < SHOCK)) off.push(c);
+    else if (d < SHOCK) cracks.push(c);
+  }
+  return { off, cracks };
+}
+
+function carve(targets: Body[], hit?: Impact, cracks: Body[] = []): void {
   const taken = new Set(targets.filter((b) => b.state === 'home'));
   if (!taken.size) return;
   const stays = (b: Body) => b.state === 'home' && !taken.has(b);
   for (const back of backChunks) if (stays(back) && !covers.get(back)!.some(stays)) taken.add(back);
   // The last few crumbs fall by themselves.
   const left = chunks.filter(stays);
-  if (left.length <= 4) for (const b of left) taken.add(b);
+  if (left.length <= 7) for (const b of left) taken.add(b);
   for (const b of taken) {
     const struck = hit && b.owner === 'front' && targets.includes(b);
     release(b, struck ? blast(b, hit) : away(b));
     if (struck) b.spin.multiplyScalar(1.9);
-    puff(b.mesh.position, 6, 0.8);
+    puff(b.mesh.position, 4, 0.8);
   }
-  history.push({ type: 'carve', bodies: [...taken] });
+  const loosened = cracks.filter((c) => c.state === 'home' && !c.cracked);
+  if (hit) for (const c of loosened) loosen(c, hit);
+  history.push({ type: 'carve', bodies: [...taken], loosened });
   audio.chip();
   shake = Math.max(shake, 0.042);
   hitstop = 0.032;
@@ -683,8 +699,8 @@ function strike(hit: THREE.Intersection, dragging: boolean): void {
   const chunk = chunks.find((c) => c.mesh === hit.object);
   if (chunk) {
     impact(at);
-    if (chunk.tough && !chunk.cracked) crackChunk(chunk, at);
-    else carve([chunk], at);
+    const { off, cracks } = reach(at.point, chunk);
+    carve(off, at, cracks);
     strikes++;
     if (!slipped && !firstBreakShown && strikes >= 5) slip(hit.point);
   } else if (!dragging) {
@@ -728,6 +744,8 @@ function revert(action: Action, fast: boolean): void {
       refresh();
     });
   }
+  // Taking a blow back also closes the cracks it made.
+  action.loosened?.forEach(mend);
   if (action.type === 'carve') leaveFinale();
   if (fast) audio.unrewind();
   else audio.restore(action.type === 'break' ? 0.82 : 0.5);
@@ -856,12 +874,13 @@ let drag: { id: number; mode: 'carve' | 'orbit'; x: number; y: number; clientX: 
 /** Where the chisel is. `mouse` is the last mouse position over the stage. */
 const tool = { point: v(0, 0, 0), normal: v(0, 0, 1), swing: 1, linger: 0 };
 let mouse: { x: number; y: number } | null = null;
-let aimedChunk: Body | undefined;
+let aimedChunks: Body[] = [];
 
-function aim(body: Body | undefined): void {
-  if (aimedChunk && aimedChunk !== body && aimedChunk.state === 'home') aimedChunk.mesh.material = lookOf(aimedChunk);
-  aimedChunk = body;
-  if (body) body.mesh.material = aimed.get(lookOf(body))!;
+/** Lights up exactly the stones the next blow will knock off. */
+function aim(next: Body[]): void {
+  for (const b of aimedChunks) if (b.state === 'home' && !next.includes(b)) b.mesh.material = lookOf(b);
+  aimedChunks = next;
+  for (const b of next) b.mesh.material = aimed.get(lookOf(b))!;
 }
 
 const forward = v(0, 0, 1);
@@ -880,7 +899,8 @@ function moveTool(dt: number): void {
   }
   if (!hit) tool.linger -= dt;
   const shown = usable && (!!hit || tool.linger > 0);
-  aim(hit ? chunks.find((c) => c.mesh === hit.object) : undefined);
+  const under = hit && chunks.find((c) => c.mesh === hit.object);
+  aim(under ? reach(hit.point, under).off : []);
   ring.visible = !!hit && !swinging;
   if (ring.visible) {
     ring.position.copy(tool.point).addScaledVector(tool.normal, 0.012);

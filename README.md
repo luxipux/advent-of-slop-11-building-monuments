@@ -7,7 +7,8 @@ A monument to the one who never asked "Are you sure?". Made for
 
 ## How to play
 
-- **Click or hold** on the marble to carve. Thick chunks crack first and need a second blow. Drag next to the stone
+- **Click or hold** on the marble to carve. The stone breaks off exactly where you hit it
+  and cracks around the blow; hit the cracks to take off more. Drag next to the stone
   to look around.
 - Your chisel will slip. Press **Ctrl+Z** (**⌘Z** on a Mac) or the **Undo** button and the broken piece flies back.
 - **Hold** Ctrl+Z to rewind everything, back to the untouched block.

@@ -90,16 +90,6 @@ export function chip(): void {
   ticks(Math.random() < 0.5 ? 2 : 3, 0.42);
 }
 
-/** The first hit on a thick chunk: deeper and tighter, nothing falls yet. */
-export function fracture(): void {
-  const pitch = rand(0.68, 0.84);
-  mallet(pitch, 0.7);
-  steel(pitch * 1.05, 0.5);
-  noise(0.006, 0.045, 0.75, 'bandpass', 1500 * pitch, 700 * pitch, 0.001, 2.5);
-  noise(0.032, 0.025, 0.35, 'highpass', 2600, 2200, 0.001);
-  ticks(1, 0.22);
-}
-
 let lastClatter = 0;
 /** A falling piece hits stone or floor. Throttled so a collapse does not turn into mush. */
 export function clatter(speed: number): void {
