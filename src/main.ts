@@ -659,10 +659,11 @@ function breakOff(shard: Body): void {
   } else cue('Crack.', 1.4);
 }
 
-function nearestShard(point: V, owner?: string): Body | undefined {
-  const free = shards.filter((s) => s.state === 'home');
-  const own = free.filter((s) => s.owner === owner);
-  return (own.length ? own : free).sort((a, b) => a.home.distanceTo(point) - b.home.distanceTo(point))[0];
+/** The loose corner of the thing that was hit, never of its neighbour. The pedestal only gives way at a corner. */
+function nearestShard(point: V, owner: string): Body | undefined {
+  const own = shards.filter((s) => s.state === 'home' && s.owner === owner);
+  const nearest = own.sort((a, b) => a.home.distanceTo(point) - b.home.distanceTo(point))[0];
+  return owner === 'pedestal' && nearest && nearest.home.distanceTo(point) > 0.5 ? undefined : nearest;
 }
 
 /** The chisel goes too deep: it clears the way to a corner of the monument and takes it off. */
